@@ -1,4 +1,5 @@
 ; PlayBox: register in Windows "Open with" lists for media files.
+!define MUI_UNICON "${__FILEDIR__}/icons/icon.ico"
 !macro PB_EXT ext
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\SupportedTypes" ".${ext}" ""
   WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe" "" ""
@@ -23,6 +24,11 @@
   !insertmacro PB_EXT webm
   !insertmacro PB_EXT m4v
   !insertmacro PB_EXT wmv
+  ; explicit icon on shortcuts so Windows never shows a generic one
+  IfFileExists "$DESKTOP\PlayBox.lnk" 0 +2
+    CreateShortcut "$DESKTOP\PlayBox.lnk" "$INSTDIR\playbox.exe" "" "$INSTDIR\playbox.exe" 0
+  IfFileExists "$SMPROGRAMS\PlayBox.lnk" 0 +2
+    CreateShortcut "$SMPROGRAMS\PlayBox.lnk" "$INSTDIR\playbox.exe" "" "$INSTDIR\playbox.exe" 0
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
