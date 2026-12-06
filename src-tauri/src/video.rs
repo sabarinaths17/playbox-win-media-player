@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use walkdir::WalkDir;
 
 const VEXTS: &[&str] = &["mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "ts", "flv", "mpg", "mpeg"];
@@ -208,13 +208,17 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
             }
             let Some(m) = mpv.as_ref() else { continue };
             loop {
-                match m.poll() {
+                let (ev, msg) = m.poll_msg();
+                match ev {
                     crate::mpv::EV_NONE => break,
+                    crate::mpv::EV_CLIENT_MSG => { if msg.as_deref() == Some("playbox-home") { crate::show_main(&app); } }
                     crate::mpv::EV_END_FILE => { finish(&db, &last_path, last_pos, last_dur); last_path.clear(); last_pos = 0; }
                     crate::mpv::EV_SHUTDOWN => {
                         finish(&db, &last_path, last_pos, last_dur);
                         mpv = None; last_path.clear();
                         let _ = app.emit("video-closed", ());
+                        // Launched straight into the player with no main window: quit so nothing lingers in RAM.
+                        if app.get_webview_window("main").is_none() { app.exit(0); }
                         break;
                     }
                     _ => {}

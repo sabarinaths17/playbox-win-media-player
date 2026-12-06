@@ -219,16 +219,46 @@ fn set_mini(app: AppHandle, s: State<App>, on: bool) {
     }
 }
 
-fn show_main(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+/// Shows the main window, creating it on first use (it is not created at startup, to save RAM
+/// when PlayBox is only used to play a single file).
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); return; }
+    let mut b = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+        .title("PlayBox").inner_size(1280.0, 800.0).min_inner_size(900.0, 600.0).center()
+        .background_color(tauri::window::Color(11, 11, 15, 255));
+    if let Some(i) = app.default_window_icon() { b = b.icon(i.clone()).expect("window icon"); }
+    if let Err(e) = b.build() { eprintln!("could not create main window: {e}"); }
+}
+
+const VIDEO_EXTS: &[&str] = &["mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "ts", "flv", "mpg", "mpeg"];
+fn is_video(p: &str) -> bool {
+    std::path::Path::new(p).extension().and_then(|e| e.to_str()).map(|e| VIDEO_EXTS.contains(&e.to_lowercase().as_str())).unwrap_or(false)
+}
+
+/// Plays video files straight in mpv, resuming where they were left; no main window involved.
+fn play_videos_direct(app: &AppHandle, files: Vec<String>) {
+    let st = app.state::<App>();
+    let prog = db::all_progress(&st.db.lock().unwrap());
+    let items: Vec<(String, i64, String)> = files.iter().enumerate().map(|(i, p)| {
+        let resume = if i == 0 { prog.iter().find(|x| &x.path == p).filter(|x| x.watched == 0 && x.pos_ms > 5000).map(|x| x.pos_ms).unwrap_or(0) } else { 0 };
+        (p.clone(), resume, String::new())
+    }).collect();
+    let _ = st.video.lock().unwrap().send(video::VCmd::Play(items));
+}
+
+/// Opens files from a launch / second launch: video-only → straight to mpv; anything else → main window.
+fn handle_open(app: &AppHandle, files: Vec<String>) {
+    if files.is_empty() { show_main(app); return; }
+    if files.iter().all(|f| is_video(f)) && video_has_engine() { play_videos_direct(app, files); return; }
+    if app.get_webview_window("main").is_some() { let _ = app.emit("open-files", files); show_main(app); }
+    else { app.state::<App>().pending_open.lock().unwrap().extend(files); show_main(app); }
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let files: Vec<String> = argv.into_iter().skip(1).filter(|a| std::path::Path::new(a).is_file()).collect();
-            if !files.is_empty() { let _ = app.emit("open-files", files); }
-            show_main(app);
+            handle_open(app, files);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -292,9 +322,13 @@ pub fn run() {
             let ptx = player::spawn(app.handle().clone(), eq.clone());
             let vtx = video::spawn(app.handle().clone(), db.clone());
             app.manage(App { db: db.clone(), db_path: db_path.clone(), player: Mutex::new(ptx), video: Mutex::new(vtx), eq, cache: cache.clone(), prev_size: Mutex::new(None),
-                pending_open: Mutex::new(std::env::args().skip(1).filter(|a| std::path::Path::new(a).is_file()).collect()) });
+                pending_open: Mutex::new(Vec::new()) });
             spawn_scan(app.handle().clone(), db_path.clone(), cache.clone(), false);
             spawn_scan(app.handle().clone(), db_path, cache, true);
+
+            // startup: files given → handle them (video plays without a window); nothing given → main window
+            let files: Vec<String> = std::env::args().skip(1).filter(|a| std::path::Path::new(a).is_file()).collect();
+            handle_open(app.handle(), files);
 
             // media keys
             let h = app.handle().clone();

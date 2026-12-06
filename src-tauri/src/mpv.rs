@@ -24,6 +24,10 @@ unsafe impl Send for Mpv {}
 pub const EV_NONE: i32 = 0;
 pub const EV_SHUTDOWN: i32 = 1;
 pub const EV_END_FILE: i32 = 7;
+pub const EV_CLIENT_MSG: i32 = 16;
+
+#[repr(C)]
+struct ClientMsg { num_args: c_int, args: *const *const c_char }
 
 impl Mpv {
     /// Full player window with the bundled uosc controls.
@@ -97,6 +101,21 @@ impl Mpv {
         }
     }
     pub fn poll(&self) -> i32 { self.wait_for(0.0) }
+    /// Like `poll`, but also returns the first argument of a `script-message` (for EV_CLIENT_MSG).
+    pub fn poll_msg(&self) -> (i32, Option<String>) {
+        unsafe {
+            let e = (self.wait)(self.h, 0.0);
+            if e.is_null() { return (EV_NONE, None); }
+            let id = (*e).id;
+            if id == EV_CLIENT_MSG && !(*e).data.is_null() {
+                let m = &*((*e).data as *const ClientMsg);
+                if m.num_args > 0 && !m.args.is_null() && !(*m.args).is_null() {
+                    return (id, Some(CStr::from_ptr(*m.args).to_string_lossy().to_string()));
+                }
+            }
+            (id, None)
+        }
+    }
     pub fn wait_for(&self, secs: f64) -> i32 {
         unsafe { let e = (self.wait)(self.h, secs); if e.is_null() { EV_NONE } else { (*e).id } }
     }
