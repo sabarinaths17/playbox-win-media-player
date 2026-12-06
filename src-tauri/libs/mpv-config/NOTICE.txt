@@ -1,0 +1,3 @@
+This folder bundles uosc 5.13.0 (https://github.com/tomasklaen/uosc), licensed LGPL-2.1.
+The bundled ziggy helper executables were intentionally removed (file browser / subtitle download features are unavailable).
+Player engine: mpv / libmpv (GPL/LGPL), see https://mpv.io

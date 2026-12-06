@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PlayBox",
+  "version": "0.1.0",
+  "identifier": "app.playbox.player",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "PlayBox",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "backgroundColor": "#0b0b0f",
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' http://cover.localhost data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "PlayBox",
+    "shortDescription": "Fast music and video player",
+    "windows": { "nsis": { "compression": "lzma", "installMode": "currentUser", "displayLanguageSelector": false } },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "resources": { "libs/libmpv-2.dll": "libmpv-2.dll", "libs/mpv-config": "mpv-config" },
+    "fileAssociations": [
+      { "ext": ["mp3", "flac", "m4a", "aac", "ogg", "wav", "aiff"], "name": "PlayBox audio", "description": "Audio file", "role": "Viewer" },
+      { "ext": ["mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv"], "name": "PlayBox video", "description": "Video file", "role": "Viewer" }
+    ]
+  }
+}
