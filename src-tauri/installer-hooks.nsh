@@ -1,0 +1,49 @@
+; PlayBox: register in Windows "Open with" lists for media files.
+!macro PB_EXT ext
+  WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\SupportedTypes" ".${ext}" ""
+  WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe" "" ""
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  WriteRegStr HKCU "Software\Classes\Applications\playbox.exe" "FriendlyAppName" "PlayBox"
+  WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\DefaultIcon" "" "$INSTDIR\playbox.exe,0"
+  WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\shell\open" "FriendlyAppName" "PlayBox"
+  WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\shell\open\command" "" '"$INSTDIR\playbox.exe" "%1"'
+  !insertmacro PB_EXT mp3
+  !insertmacro PB_EXT flac
+  !insertmacro PB_EXT m4a
+  !insertmacro PB_EXT aac
+  !insertmacro PB_EXT ogg
+  !insertmacro PB_EXT wav
+  !insertmacro PB_EXT aiff
+  !insertmacro PB_EXT mkv
+  !insertmacro PB_EXT mp4
+  !insertmacro PB_EXT avi
+  !insertmacro PB_EXT mov
+  !insertmacro PB_EXT webm
+  !insertmacro PB_EXT m4v
+  !insertmacro PB_EXT wmv
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
+!macro PB_UNEXT ext
+  DeleteRegKey HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe"
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey HKCU "Software\Classes\Applications\playbox.exe"
+  !insertmacro PB_UNEXT mp3
+  !insertmacro PB_UNEXT flac
+  !insertmacro PB_UNEXT m4a
+  !insertmacro PB_UNEXT aac
+  !insertmacro PB_UNEXT ogg
+  !insertmacro PB_UNEXT wav
+  !insertmacro PB_UNEXT aiff
+  !insertmacro PB_UNEXT mkv
+  !insertmacro PB_UNEXT mp4
+  !insertmacro PB_UNEXT avi
+  !insertmacro PB_UNEXT mov
+  !insertmacro PB_UNEXT webm
+  !insertmacro PB_UNEXT m4v
+  !insertmacro PB_UNEXT wmv
+!macroend
