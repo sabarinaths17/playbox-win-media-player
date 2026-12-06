@@ -2,6 +2,7 @@
 !define MUI_UNICON "${__FILEDIR__}/icons/icon.ico"
 !macro PB_EXT ext kind
   WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithProgids" "PlayBox ${kind}" ""
+  WriteRegStr HKCU "Software\PlayBox\Capabilities\FileAssociations" ".${ext}" "PlayBox ${kind}"
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\SupportedTypes" ".${ext}" ""
   WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe" "" ""
 !macroend
@@ -11,6 +12,11 @@
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\DefaultIcon" "" "$INSTDIR\playbox.exe,0"
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\shell\open" "FriendlyAppName" "PlayBox"
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\shell\open\command" "" '"$INSTDIR\playbox.exe" "%1"'
+  ; Default apps registration (shows PlayBox in Settings > Apps > Default apps)
+  WriteRegStr HKCU "Software\PlayBox\Capabilities" "ApplicationName" "PlayBox"
+  WriteRegStr HKCU "Software\PlayBox\Capabilities" "ApplicationDescription" "Fast music and video player"
+  WriteRegStr HKCU "Software\PlayBox\Capabilities" "ApplicationIcon" "$INSTDIR\playbox.exe,0"
+  WriteRegStr HKCU "Software\RegisteredApplications" "PlayBox" "Software\PlayBox\Capabilities"
   !insertmacro PB_EXT mp3 audio
   !insertmacro PB_EXT flac audio
   !insertmacro PB_EXT m4a audio
@@ -41,6 +47,8 @@
 
 !macro NSIS_HOOK_POSTUNINSTALL
   DeleteRegKey HKCU "Software\Classes\Applications\playbox.exe"
+  DeleteRegKey HKCU "Software\PlayBox"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "PlayBox"
   !insertmacro PB_UNEXT mp3
   !insertmacro PB_UNEXT flac
   !insertmacro PB_UNEXT m4a
