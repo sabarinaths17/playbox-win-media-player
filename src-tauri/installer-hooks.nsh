@@ -1,6 +1,7 @@
 ; PlayBox: register in Windows "Open with" lists for media files.
 !define MUI_UNICON "${__FILEDIR__}/icons/icon.ico"
-!macro PB_EXT ext
+!macro PB_EXT ext kind
+  WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithProgids" "PlayBox ${kind}" ""
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\SupportedTypes" ".${ext}" ""
   WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe" "" ""
 !macroend
@@ -10,20 +11,20 @@
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\DefaultIcon" "" "$INSTDIR\playbox.exe,0"
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\shell\open" "FriendlyAppName" "PlayBox"
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\shell\open\command" "" '"$INSTDIR\playbox.exe" "%1"'
-  !insertmacro PB_EXT mp3
-  !insertmacro PB_EXT flac
-  !insertmacro PB_EXT m4a
-  !insertmacro PB_EXT aac
-  !insertmacro PB_EXT ogg
-  !insertmacro PB_EXT wav
-  !insertmacro PB_EXT aiff
-  !insertmacro PB_EXT mkv
-  !insertmacro PB_EXT mp4
-  !insertmacro PB_EXT avi
-  !insertmacro PB_EXT mov
-  !insertmacro PB_EXT webm
-  !insertmacro PB_EXT m4v
-  !insertmacro PB_EXT wmv
+  !insertmacro PB_EXT mp3 audio
+  !insertmacro PB_EXT flac audio
+  !insertmacro PB_EXT m4a audio
+  !insertmacro PB_EXT aac audio
+  !insertmacro PB_EXT ogg audio
+  !insertmacro PB_EXT wav audio
+  !insertmacro PB_EXT aiff audio
+  !insertmacro PB_EXT mkv video
+  !insertmacro PB_EXT mp4 video
+  !insertmacro PB_EXT avi video
+  !insertmacro PB_EXT mov video
+  !insertmacro PB_EXT webm video
+  !insertmacro PB_EXT m4v video
+  !insertmacro PB_EXT wmv video
   ; explicit icon on shortcuts so Windows never shows a generic one
   IfFileExists "$DESKTOP\PlayBox.lnk" 0 +2
     CreateShortcut "$DESKTOP\PlayBox.lnk" "$INSTDIR\playbox.exe" "" "$INSTDIR\playbox.exe" 0
@@ -34,6 +35,8 @@
 
 !macro PB_UNEXT ext
   DeleteRegKey HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe"
+  DeleteRegValue HKCU "Software\Classes\.${ext}\OpenWithProgids" "PlayBox audio"
+  DeleteRegValue HKCU "Software\Classes\.${ext}\OpenWithProgids" "PlayBox video"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
