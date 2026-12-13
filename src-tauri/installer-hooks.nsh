@@ -7,6 +7,16 @@
   WriteRegStr HKCU "Software\Classes\.${ext}\OpenWithList\playbox.exe" "" ""
 !macroend
 
+; Point an existing shortcut at the standalone icon file (Explorer can hold a stale
+; blank icon for the exe path). Rewriting a shortcut drops its AppUserModelID, which
+; the taskbar uses to match it to the running app, so set that again.
+!macro PB_SHORTCUT lnk
+  ${If} ${FileExists} "${lnk}"
+    CreateShortcut "${lnk}" "$INSTDIR\playbox.exe" "" "$INSTDIR\playbox.ico" 0
+    !insertmacro SetLnkAppUserModelId "${lnk}"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe" "FriendlyAppName" "PlayBox"
   WriteRegStr HKCU "Software\Classes\Applications\playbox.exe\DefaultIcon" "" "$INSTDIR\playbox.exe,0"
@@ -31,11 +41,8 @@
   !insertmacro PB_EXT webm video
   !insertmacro PB_EXT m4v video
   !insertmacro PB_EXT wmv video
-  ; explicit icon on shortcuts so Windows never shows a generic one
-  IfFileExists "$DESKTOP\PlayBox.lnk" 0 +2
-    CreateShortcut "$DESKTOP\PlayBox.lnk" "$INSTDIR\playbox.exe" "" "$INSTDIR\playbox.exe" 0
-  IfFileExists "$SMPROGRAMS\PlayBox.lnk" 0 +2
-    CreateShortcut "$SMPROGRAMS\PlayBox.lnk" "$INSTDIR\playbox.exe" "" "$INSTDIR\playbox.exe" 0
+  !insertmacro PB_SHORTCUT "$DESKTOP\PlayBox.lnk"
+  !insertmacro PB_SHORTCUT "$SMPROGRAMS\PlayBox.lnk"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
