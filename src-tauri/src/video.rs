@@ -180,6 +180,8 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
         let (mut last_path, mut last_pos, mut last_dur) = (String::new(), 0i64, 0i64);
         let mut tick = std::time::Instant::now();
         let mut saved = std::time::Instant::now();
+        // Watchdog state: catches a player window that vanished (or playback that ended) without mpv sending SHUTDOWN.
+        let (mut seen_active, mut had_vo, mut bad_ticks) = (false, false, 0u8);
         let finish = |db: &Arc<Mutex<Connection>>, path: &str, pos: i64, dur: i64| {
             if path.is_empty() { return; }
             let watched = dur > 0 && pos as f64 / dur as f64 > 0.92;
@@ -200,6 +202,7 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
                         m.cmd(&["loadfile", p, if i == 0 { "replace" } else { "append" }, "-1", &opt]);
                     }
                     m.set("pause", "no");
+                    seen_active = false; had_vo = false; bad_ticks = 0;
                     let _ = app.emit("video-started", ());
                 }
                 Ok(VCmd::Stop) => { if let Some(m) = &mpv { m.cmd(&["stop"]); } }
@@ -227,6 +230,21 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
             let Some(m) = mpv.as_ref() else { continue };
             if tick.elapsed() >= Duration::from_millis(700) {
                 tick = std::time::Instant::now();
+                let idle = m.get("idle-active").map(|v| v == "yes").unwrap_or(false);
+                let vo = m.get("vo-configured").map(|v| v == "yes").unwrap_or(false);
+                if !idle { seen_active = true; }
+                if vo { had_vo = true; }
+                // Dead = playback finished (idle again) or its window is gone while a file is still "playing".
+                let dead = (seen_active && idle) || (had_vo && !vo && !idle);
+                bad_ticks = if dead { bad_ticks.saturating_add(1) } else { 0 };
+                if bad_ticks >= 3 {
+                    finish(&db, &last_path, last_pos, last_dur);
+                    m.cmd(&["quit"]);
+                    mpv = None; last_path.clear(); bad_ticks = 0;
+                    let _ = app.emit("video-closed", ());
+                    if app.get_webview_window("main").is_none() { app.exit(0); }
+                    continue;
+                }
                 if let (Some(path), Some(pos), Some(dur)) = (m.get("path"), m.get("time-pos"), m.get("duration")) {
                     let pos = (pos.parse::<f64>().unwrap_or(0.0) * 1000.0) as i64;
                     let dur = (dur.parse::<f64>().unwrap_or(0.0) * 1000.0) as i64;
