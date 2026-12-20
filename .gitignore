@@ -3,3 +3,10 @@ src-tauri/target/
 src-tauri/gen/
 app-icon.png
 src-tauri/libs/libmpv-2.dll
+
+# local notes and working files
+CLAUDE.md
+reels/
+.claude/
+*.log
+.env*
