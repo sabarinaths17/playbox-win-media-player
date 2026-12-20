@@ -33,7 +33,9 @@ function TopBar:init()
 	local close = {icon = 'close', hover_bg = '2311e8', hover_fg = 'ffffff', command = function() mp.command('quit') end}
 	local max = {icon = 'crop_square', command = maximized_command}
 	local min = {icon = 'minimize', command = function() mp.command('cycle window-minimized') end}
-	self.buttons = options.top_bar_controls == 'left' and {close, max, min} or {min, max, close}
+	-- PlayBox: compact (sound only) button next to the window controls
+	local compact = {icon = 'picture_in_picture_alt', command = function() mp.command('script-message playbox-compact') end}
+	self.buttons = options.top_bar_controls == 'left' and {close, max, min, compact} or {compact, min, max, close}
 
 	self:register_observers()
 	self:decide_enabled()

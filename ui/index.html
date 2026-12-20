@@ -20,6 +20,7 @@
       <button id="back" title="Back (Alt+←)">‹</button>
       <button id="openF" class="openbtn" title="Open file(s)… (Ctrl+O)">Open file…</button>
       <input id="search" type="search" placeholder="Search songs, albums, artists   ( / )" autocomplete="off" spellcheck="false">
+      <button id="bCompact" class="openbtn" title="Compact player">⧉ Compact</button>
     </header>
     <section id="view"></section>
   </main>
@@ -32,7 +33,9 @@
       <div class="ctrls">
         <button id="bShuffle" title="Shuffle (S)">⤮</button>
         <button id="bPrev" title="Previous">⏮</button>
+        <button id="bBack" class="skip" title="Skip back (←)">«10</button>
         <button id="bPlay" class="play" title="Play / Pause (Space)">▶</button>
+        <button id="bFwd" class="skip" title="Skip forward (→)">10»</button>
         <button id="bNext" title="Next">⏭</button>
         <button id="bRepeat" title="Repeat (R)">⟳</button>
       </div>
@@ -42,7 +45,8 @@
       <button id="bLike" title="Like">♡</button>
       <button id="bLyrics" title="Lyrics">♬</button>
       <button id="bEq" title="Equalizer">≋</button>
-      <button id="bMini" title="Mini player">⧉</button>
+      <button id="bMini" title="Compact player">⧉</button>
+      <select id="skipSel" title="Skip length"><option value="5">5s</option><option value="10" selected>10s</option><option value="15">15s</option></select>
       <span id="volIcon">🔊</span><input id="volume" type="range" min="0" max="100" value="80">
     </div>
   </footer>

@@ -8,6 +8,7 @@ mod video;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -89,6 +90,13 @@ fn mark_watched(s: State<App>, path: String, watched: bool) {
 }
 #[tauri::command]
 fn video_play(s: State<App>, items: Vec<(String, i64, String)>) { let _ = s.video.lock().unwrap().send(video::VCmd::Play(items)); }
+#[tauri::command]
+fn video_ui(s: State<App>, cmd: String, value: f64) {
+    let c = if cmd == "stop" { video::VCmd::Stop } else { video::VCmd::Ui(cmd, value) };
+    let _ = s.video.lock().unwrap().send(c);
+}
+#[tauri::command]
+fn video_compact() -> bool { video::COMPACT.load(Ordering::SeqCst) }
 #[tauri::command]
 fn probe_audio(path: String) -> Option<db::Track> { scanner::probe(std::path::Path::new(&path)) }
 #[tauri::command]
@@ -202,19 +210,28 @@ fn get_lyrics(path: String) -> String {
         .unwrap_or_default()
 }
 
-/* ---- mini player ---- */
+/* ---- compact player ---- */
 #[tauri::command]
-fn set_mini(app: AppHandle, s: State<App>, on: bool) {
+fn set_mini(app: AppHandle, on: bool) { apply_mini(&app, on) }
+
+/// Shrinks the main window to a sticky-note sized, always-on-top player, or restores it.
+pub fn apply_mini(app: &AppHandle, on: bool) {
     let Some(w) = app.get_webview_window("main") else { return };
+    let s = app.state::<App>();
+    let mut prev = s.prev_size.lock().unwrap();
     if on {
-        if let (Ok(sz), Ok(sf)) = (w.inner_size(), w.scale_factor()) { *s.prev_size.lock().unwrap() = Some((sz.width as f64 / sf, sz.height as f64 / sf)); }
-        let _ = w.set_min_size(Some(LogicalSize::new(340.0, 120.0)));
-        let _ = w.set_size(LogicalSize::new(400.0, 130.0));
+        if w.is_maximized().unwrap_or(false) { let _ = w.unmaximize(); }
+        if prev.is_none() {
+            if let (Ok(sz), Ok(sf)) = (w.inner_size(), w.scale_factor()) { *prev = Some((sz.width as f64 / sf, sz.height as f64 / sf)); }
+        }
+        let _ = w.set_min_size(Some(LogicalSize::new(320.0, 240.0)));
+        let _ = w.set_size(LogicalSize::new(320.0, 250.0));
         let _ = w.set_always_on_top(true);
-    } else {
+    } else if let Some((a, b)) = prev.take() {
         let _ = w.set_always_on_top(false);
         let _ = w.set_min_size(Some(LogicalSize::new(900.0, 600.0)));
-        let (a, b) = s.prev_size.lock().unwrap().unwrap_or((1280.0, 800.0));
+        // A window that was first created for the compact player has no useful earlier size.
+        let (a, b) = if a < 900.0 || b < 600.0 { (1280.0, 800.0) } else { (a, b) };
         let _ = w.set_size(LogicalSize::new(a, b));
     }
 }
@@ -222,6 +239,7 @@ fn set_mini(app: AppHandle, s: State<App>, on: bool) {
 /// Shows the main window, creating it on first use (it is not created at startup, to save RAM
 /// when PlayBox is only used to play a single file).
 pub fn show_main(app: &AppHandle) {
+    video::TEMP_WINDOW.store(false, Ordering::SeqCst); // the user (or a file) wants the real window
     if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); return; }
     let mut b = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
         .title("PlayBox").inner_size(1280.0, 800.0).min_inner_size(900.0, 600.0).center()
@@ -299,7 +317,14 @@ pub fn run() {
         .on_window_event(|w, ev| {
             // Close to tray so music keeps playing; Quit lives in the tray menu.
             if let WindowEvent::CloseRequested { api, .. } = ev {
-                if w.label() == "main" { api.prevent_close(); let _ = w.hide(); }
+                if w.label() == "main" {
+                    api.prevent_close();
+                    // Closing the compact video player stops the video: nothing may keep playing unseen.
+                    if video::COMPACT.load(Ordering::SeqCst) {
+                        let _ = w.app_handle().state::<App>().video.lock().unwrap().send(video::VCmd::Stop);
+                    }
+                    let _ = w.hide();
+                }
             }
         })
         .setup(|app| {
@@ -369,7 +394,7 @@ pub fn run() {
             get_videos, get_vfolders, add_vfolder, remove_vfolder, rescan_videos, get_progress, video_play, video_has_engine, mark_watched,
             kv_get, kv_set, record_play, recent_plays, play, set_next, pause, resume, seek, set_volume, stop, set_eq,
             pl_list, pl_create, pl_delete, pl_rename, pl_add, pl_remove, pl_tracks, likes_list, like_toggle,
-            get_lyrics, set_mini, probe_audio, take_pending_open
+            get_lyrics, set_mini, probe_audio, take_pending_open, video_ui, video_compact
         ])
         .run(tauri::generate_context!())
         .expect("error while running PlayBox");

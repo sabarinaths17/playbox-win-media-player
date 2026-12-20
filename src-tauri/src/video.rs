@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -168,10 +169,53 @@ pub fn fetch_posters(conn: &Connection, key: &str, cache: &Path) {
 }
 
 /* ---------------- mpv playback thread ---------------- */
-pub enum VCmd { Play(Vec<(String, i64, String)>), Stop }
+pub enum VCmd {
+    Play(Vec<(String, i64, String)>),
+    Stop,
+    /// From the compact player: toggle, seek (seconds, relative), seekto (ms), next, prev, volume, compact, expand.
+    Ui(String, f64),
+}
+
+/// The video is running audio-only, controlled from the small PlayBox window.
+pub static COMPACT: AtomicBool = AtomicBool::new(false);
+/// The main window was opened only to host the compact player (video was launched on its own).
+pub static TEMP_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Was the main window on screen before going compact? Decides whether to hide it again afterwards.
+static WAS_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+fn skip_secs(db: &Arc<Mutex<Connection>>) -> i64 {
+    db::kv_get(&db.lock().unwrap(), "skip").and_then(|s| s.parse().ok()).filter(|n| [5, 10, 15].contains(n)).unwrap_or(10)
+}
+
+fn enter_compact(app: &AppHandle, m: &crate::mpv::Mpv) {
+    if COMPACT.swap(true, Ordering::SeqCst) { return; }
+    let existing = app.get_webview_window("main");
+    let had_window = existing.is_some();
+    WAS_VISIBLE.store(existing.and_then(|w| w.is_visible().ok()).unwrap_or(false), Ordering::SeqCst);
+    m.set("vid", "no"); // closes the video window, sound keeps going
+    crate::show_main(app);
+    if !had_window { TEMP_WINDOW.store(true, Ordering::SeqCst); }
+    crate::apply_mini(app, true);
+    let _ = app.emit("video-compact", true);
+}
+
+/// Leave the compact layout and put the main window back how it was.
+fn leave_compact(app: &AppHandle) {
+    if !COMPACT.swap(false, Ordering::SeqCst) { return; }
+    crate::apply_mini(app, false);
+    let _ = app.emit("video-compact", false);
+    if !WAS_VISIBLE.load(Ordering::SeqCst) { if let Some(w) = app.get_webview_window("main") { let _ = w.hide(); } }
+}
+
+/// The player is gone: restore the main window, or quit if PlayBox was only there for this video.
+fn player_gone(app: &AppHandle) {
+    let _ = app.emit("video-closed", ());
+    if TEMP_WINDOW.load(Ordering::SeqCst) || app.get_webview_window("main").is_none() { app.exit(0); return; }
+    leave_compact(app);
+}
 
 #[derive(Serialize, Clone)]
-struct VState { path: String, pos_ms: i64, dur_ms: i64, paused: bool }
+struct VState { path: String, pos_ms: i64, dur_ms: i64, paused: bool, title: String, volume: f64 }
 
 pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
     let (tx, rx) = channel::<VCmd>();
@@ -201,11 +245,41 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
                         if !title.is_empty() { opt.push_str(&format!(",force-media-title=%{}%{}", title.len(), title)); }
                         m.cmd(&["loadfile", p, if i == 0 { "replace" } else { "append" }, "-1", &opt]);
                     }
+                    leave_compact(&app);
+                    m.set("vid", "auto");
                     m.set("pause", "no");
                     seen_active = false; had_vo = false; bad_ticks = 0;
                     let _ = app.emit("video-started", ());
                 }
-                Ok(VCmd::Stop) => { if let Some(m) = &mpv { m.cmd(&["stop"]); } }
+                Ok(VCmd::Stop) => {
+                    if let Some(m) = mpv.take() {
+                        finish(&db, &last_path, last_pos, last_dur);
+                        last_path.clear();
+                        m.cmd(&["quit"]);
+                        drop(m);
+                        player_gone(&app);
+                    }
+                }
+                Ok(VCmd::Ui(cmd, val)) => {
+                    if let Some(m) = mpv.as_ref() {
+                        match cmd.as_str() {
+                            "toggle" => { m.cmd(&["cycle", "pause"]); }
+                            "seek" => { m.cmd(&["seek", &val.to_string(), "relative+exact"]); }
+                            "seekto" => { m.cmd(&["seek", &(val / 1000.0).to_string(), "absolute+exact"]); }
+                            "next" => { m.cmd(&["playlist-next"]); }
+                            "prev" => { m.cmd(&["playlist-prev"]); }
+                            "volume" => { m.set("volume", &val.to_string()); }
+                            "compact" => enter_compact(&app, m),
+                            "expand" => {
+                                m.set("vid", "auto");
+                                had_vo = false; bad_ticks = 0;
+                                leave_compact(&app);
+                            }
+                            _ => {}
+                        }
+                        tick = std::time::Instant::now() - Duration::from_secs(1); // report the change at once
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -214,14 +288,35 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
                 let (ev, msg) = m.poll_msg();
                 match ev {
                     crate::mpv::EV_NONE => break,
-                    crate::mpv::EV_CLIENT_MSG => { if msg.as_deref() == Some("playbox-home") { crate::show_main(&app); } }
+                    crate::mpv::EV_CLIENT_MSG => match msg.as_deref() {
+                        Some("playbox-home") => crate::show_main(&app),
+                        Some("playbox-compact") => enter_compact(&app, m),
+                        Some(s @ ("playbox-back" | "playbox-fwd")) => {
+                            let n = skip_secs(&db) * if s == "playbox-back" { -1 } else { 1 };
+                            m.cmd(&["seek", &n.to_string(), "relative+exact"]);
+                        }
+                        Some("playbox-skip-menu") => {
+                            let cur = skip_secs(&db);
+                            let items: Vec<_> = [5, 10, 15].iter().map(|n| serde_json::json!({
+                                "title": format!("{n} seconds"), "active": *n == cur,
+                                "value": format!("script-message playbox-skip-{n}") })).collect();
+                            let menu = serde_json::json!({ "type": "playbox-skip", "title": "Skip length", "items": items }).to_string();
+                            m.cmd(&["script-message-to", "uosc", "open-menu", &menu]);
+                        }
+                        Some(s) if s.starts_with("playbox-skip-") => {
+                            let n = &s["playbox-skip-".len()..];
+                            db::kv_set(&db.lock().unwrap(), "skip", n);
+                            m.cmd(&["show-text", &format!("Skip: {n} seconds")]);
+                            let _ = app.emit("skip-changed", n.to_string());
+                        }
+                        _ => {}
+                    },
                     crate::mpv::EV_END_FILE => { finish(&db, &last_path, last_pos, last_dur); last_path.clear(); last_pos = 0; }
                     crate::mpv::EV_SHUTDOWN => {
                         finish(&db, &last_path, last_pos, last_dur);
                         mpv = None; last_path.clear();
-                        let _ = app.emit("video-closed", ());
                         // Launched straight into the player with no main window: quit so nothing lingers in RAM.
-                        if app.get_webview_window("main").is_none() { app.exit(0); }
+                        player_gone(&app);
                         break;
                     }
                     _ => {}
@@ -235,14 +330,13 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
                 if !idle { seen_active = true; }
                 if vo { had_vo = true; }
                 // Dead = playback finished (idle again) or its window is gone while a file is still "playing".
-                let dead = (seen_active && idle) || (had_vo && !vo && !idle);
+                let dead = (seen_active && idle) || (had_vo && !vo && !idle && !COMPACT.load(Ordering::SeqCst));
                 bad_ticks = if dead { bad_ticks.saturating_add(1) } else { 0 };
                 if bad_ticks >= 3 {
                     finish(&db, &last_path, last_pos, last_dur);
                     m.cmd(&["quit"]);
                     mpv = None; last_path.clear(); bad_ticks = 0;
-                    let _ = app.emit("video-closed", ());
-                    if app.get_webview_window("main").is_none() { app.exit(0); }
+                    player_gone(&app);
                     continue;
                 }
                 if let (Some(path), Some(pos), Some(dur)) = (m.get("path"), m.get("time-pos"), m.get("duration")) {
@@ -251,7 +345,9 @@ pub fn spawn(app: AppHandle, db: Arc<Mutex<Connection>>) -> Sender<VCmd> {
                     if path != last_path { last_path = path.clone(); let _ = app.emit("video-changed", path.clone()); }
                     last_pos = pos; last_dur = dur;
                     let paused = m.get("pause").map(|p| p == "yes").unwrap_or(false);
-                    let _ = app.emit("video-state", VState { path, pos_ms: pos, dur_ms: dur, paused });
+                    let title = m.get("media-title").unwrap_or_default();
+                    let volume = m.get("volume").and_then(|v| v.parse().ok()).unwrap_or(100.0);
+                    let _ = app.emit("video-state", VState { path, pos_ms: pos, dur_ms: dur, paused, title, volume });
                     if saved.elapsed() >= Duration::from_secs(4) { saved = std::time::Instant::now(); finish(&db, &last_path, last_pos, last_dur); }
                 }
             }

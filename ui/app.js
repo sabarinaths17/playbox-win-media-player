@@ -140,7 +140,8 @@ function nextIndex(manual) {
 }
 function playIndex(i, startMs = 0) {
   const t = byId.get(P.queue[i]); if (!t) return;
-  P.qi = i; P.pos = startMs; P.loaded = true; P.playing = true;
+  if (V) invoke('video_ui', { cmd: 'stop', value: 0 });
+  startMs = Math.round(startMs); P.qi = i; P.pos = startMs; P.loaded = true; P.playing = true;
   invoke('play', { path: t.path, durationMs: t.duration_ms, startMs });
   invoke('record_play', { trackId: t.id });
   recent.unshift(t.id);
@@ -162,7 +163,12 @@ function next() {
   if (n >= 0) playIndex(n); else { invoke('stop'); P.loaded = false; P.playing = false; P.pos = 0; updatePlayBtn(); }
 }
 function prev() { if (P.pos > 3000 || P.qi <= 0) return P.loaded ? seekTo(0) : (P.pos = 0); playIndex(P.qi - 1); }
-function seekTo(ms) { P.pos = ms; if (P.loaded) invoke('seek', { ms }); updateSeek(); }
+// The engine takes whole milliseconds: a fraction makes it reject the seek.
+function seekTo(ms) {
+  ms = Math.max(0, Math.round(ms)); P.pos = ms; P.seekAt = Date.now();
+  if (P.loaded) invoke('seek', { ms });
+  updateSeek();
+}
 function setVolume(v) {
   P.vol = Math.min(1, Math.max(0, v)); invoke('set_volume', { v: P.vol });
   const s = $('#volume'); s.value = P.vol * 100; setFill(s); $('#volIcon').textContent = P.vol === 0 ? '🔇' : P.vol < .5 ? '🔉' : '🔊'; saveSoon();
@@ -198,20 +204,22 @@ async function restoreState() {
 
 /* ================= player bar ================= */
 function setFill(r) { r.style.setProperty('--p', (r.value - r.min) / (r.max - r.min) * 100 + '%'); }
-function updatePlayBtn() { $('#bPlay').textContent = P.playing ? '⏸' : '▶'; }
+function updatePlayBtn() { $('#bPlay').textContent = (V ? !V.paused : P.playing) ? '⏸' : '▶'; }
 function updateModes() {
   $('#bShuffle').classList.toggle('on', P.shuffle);
   const r = $('#bRepeat'); r.classList.toggle('on', P.repeat > 0); r.textContent = P.repeat === 2 ? '🔂' : '⟳';
 }
 let seeking = false;
+const nowDur = () => (V ? V.dur : cur()?.duration_ms || 0);
 function updateSeek() {
-  const c = cur(); const d = c ? c.duration_ms : 0;
-  $('#tCur').textContent = fmt(P.pos); $('#tDur').textContent = fmt(d);
-  if (!seeking) { const s = $('#seek'); s.value = d ? Math.min(1000, P.pos / d * 1000) : 0; setFill(s); }
-  lyricsTick();
+  const d = nowDur(), pos = V ? V.pos : P.pos;
+  $('#tDur').textContent = fmt(d);
+  if (!seeking) { const s = $('#seek'); $('#tCur').textContent = fmt(pos); s.value = d ? Math.min(1000, pos / d * 1000) : 0; setFill(s); }
+  if (!V) lyricsTick();
 }
 function updateLike() { const c = cur(); const b = $('#bLike'); const l = c && likes.has(c.id); b.textContent = l ? '♥' : '♡'; b.classList.toggle('on', !!l); }
 function updateNow() {
+  if (V) return;
   const c = cur();
   $('#nowTitle').textContent = c ? c.title : 'Nothing playing';
   $('#nowArtist').textContent = c ? c.artist : '';
@@ -320,6 +328,36 @@ function vEq(v) {
 /* ================= mini player ================= */
 let mini = false;
 function toggleMini() { mini = !mini; document.body.classList.toggle('mini', mini); invoke('set_mini', { on: mini }); }
+
+/* ---- compact video (sound only, the video window is closed) ---- */
+let V = null, videoActive = false;
+const vui = (cmd, value = 0) => invoke('video_ui', { cmd, value });
+function setVideoCompact(on) {
+  if (on === !!V) return;
+  V = on ? { pos: 0, dur: 0, paused: false, title: '', volume: 100 } : null;
+  mini = false; document.body.classList.toggle('mini', on); document.body.classList.toggle('vmini', on);
+  if (on) {
+    $('#nowTitle').textContent = 'Video'; $('#nowArtist').textContent = 'Sound only'; $('#nowArt').innerHTML = ''; updatePlayBtn(); updateSeek();
+  } else { setVolume(P.vol); updateNow(); updateSeek(); }
+}
+function videoCompactTick(p) {
+  if (!V) return;
+  Object.assign(V, { pos: p.pos_ms, dur: p.dur_ms, paused: p.paused, title: p.title, volume: p.volume });
+  $('#nowTitle').textContent = p.title; const v = $('#volume'); v.value = Math.min(100, p.volume); setFill(v);
+  updatePlayBtn(); updateSeek();
+}
+
+/* ---- skip back / forward ---- */
+let skip = 10;
+function setSkip(n, save) {
+  skip = [5, 10, 15].includes(+n) ? +n : 10; $('#skipSel').value = skip;
+  $('#bBack').textContent = '«' + skip; $('#bFwd').textContent = skip + '»';
+  if (save) invoke('kv_set', { key: 'skip', value: String(skip) });
+}
+function skipBy(dir) {
+  if (V) return vui('seek', dir * skip);
+  const c = cur(); if (c) seekTo(Math.min(c.duration_ms || Infinity, P.pos + dir * skip * 1000));
+}
 
 /* ================= virtual list & rows ================= */
 function vlist(host, n, rowH, make) {
@@ -686,34 +724,43 @@ $('#search').addEventListener('input', e => {
   clearTimeout(st); const q = e.target.value;
   st = setTimeout(() => { if (q.trim()) { if (view.name !== 'search') stack.push(view); view = { name: 'search', arg: q }; render(); } else if (view.name === 'search') { view = stack.pop() || { name: 'home' }; render(); } }, 120);
 });
-$('#bPlay').onclick = toggle; $('#bNext').onclick = next; $('#bPrev').onclick = prev;
+$('#bPlay').onclick = () => (V ? vui('toggle') : toggle()); $('#bNext').onclick = () => (V ? vui('next') : next()); $('#bPrev').onclick = () => (V ? vui('prev') : prev());
+$('#bBack').onclick = () => skipBy(-1); $('#bFwd').onclick = () => skipBy(1);
+$('#skipSel').onchange = e => { setSkip(e.target.value, true); e.target.blur(); };
+$('#bCompact').onclick = () => (videoActive ? vui('compact') : toggleMini());
 $('#bShuffle').onclick = toggleShuffle; $('#bRepeat').onclick = cycleRepeat;
 $('#bLike').onclick = () => { const c = cur(); if (c) toggleLike(c.id); };
 $('#bLyrics').onclick = () => { setModeSilent('music'); go('lyrics'); };
 $('#bEq').onclick = () => { setModeSilent('music'); go('eq'); };
-$('#bMini').onclick = toggleMini;
+$('#bMini').onclick = () => (V ? vui('expand') : toggleMini());
 function setModeSilent(m) { if (mode !== m) { mode = m; invoke('kv_set', { key: 'mode', value: m }); renderNav(); } }
-$('#bar').addEventListener('dblclick', e => { if (mini && e.target.closest('.now')) toggleMini(); });
+$('#bar').addEventListener('dblclick', e => { if (e.target.closest('.now')) { if (V) vui('expand'); else if (mini) toggleMini(); } });
 const seekEl = $('#seek');
-seekEl.addEventListener('input', () => { seeking = true; const c = cur(); if (c) $('#tCur').textContent = fmt(seekEl.value / 1000 * c.duration_ms); setFill(seekEl); });
-seekEl.addEventListener('change', () => { seeking = false; const c = cur(); if (c) seekTo(seekEl.value / 1000 * c.duration_ms); });
-$('#volume').addEventListener('input', e => setVolume(e.target.value / 100));
+// While the pointer is down, playback updates must not move the knob.
+seekEl.addEventListener('pointerdown', () => { seeking = true; });
+for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => setTimeout(() => { seeking = false; }));
+seekEl.addEventListener('input', () => { seeking = true; $('#tCur').textContent = fmt(seekEl.value / 1000 * nowDur()); setFill(seekEl); });
+seekEl.addEventListener('change', () => {
+  seeking = false; const d = nowDur(); if (!d) return;
+  const ms = Math.round(seekEl.value / 1000 * d);
+  if (V) { V.pos = ms; updateSeek(); vui('seekto', ms); } else seekTo(ms);
+});
+$('#volume').addEventListener('input', e => { if (V) { setFill(e.target); vui('volume', +e.target.value); } else setVolume(e.target.value / 100); });
 let preMute = 0.8;
-$('#volIcon').onclick = () => { if (P.vol > 0) { preMute = P.vol; setVolume(0); } else setVolume(preMute); };
+$('#volIcon').onclick = () => { if (V) return; if (P.vol > 0) { preMute = P.vol; setVolume(0); } else setVolume(preMute); };
 
 addEventListener('keydown', e => {
   const tag = document.activeElement && document.activeElement.tagName;
   const typing = tag === 'INPUT' && document.activeElement.type !== 'range';
   if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openDialog(); return; }
   if ((e.key === '/' && !typing) || (e.ctrlKey && e.key.toLowerCase() === 'k')) { e.preventDefault(); $('#search').focus(); $('#search').select(); return; }
-  if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else if (mini) toggleMini(); return; }
+  if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else if (V) vui('expand'); else if (mini) toggleMini(); return; }
   if (e.altKey && e.key === 'ArrowLeft') { $('#back').click(); return; }
   if (typing) return;
-  const c = cur();
   switch (e.key) {
-    case ' ': e.preventDefault(); toggle(); break;
-    case 'ArrowRight': e.preventDefault(); e.ctrlKey ? next() : c && seekTo(Math.min(c.duration_ms, P.pos + 5000)); break;
-    case 'ArrowLeft': e.preventDefault(); e.ctrlKey ? prev() : c && seekTo(P.pos - 5000); break;
+    case ' ': e.preventDefault(); $('#bPlay').click(); break;
+    case 'ArrowRight': e.preventDefault(); e.ctrlKey ? $('#bNext').click() : skipBy(1); break;
+    case 'ArrowLeft': e.preventDefault(); e.ctrlKey ? $('#bPrev').click() : skipBy(-1); break;
     case 'ArrowUp': if (e.ctrlKey) { e.preventDefault(); setVolume(P.vol + .05); } break;
     case 'ArrowDown': if (e.ctrlKey) { e.preventDefault(); setVolume(P.vol - .05); } break;
     case 'm': case 'M': $('#volIcon').click(); break;
@@ -725,7 +772,7 @@ addEventListener('keydown', e => {
 
 /* ---- engine events ---- */
 listen('player-state', ({ payload }) => {
-  if (!P.loaded) return;
+  if (!P.loaded || V || Date.now() - (P.seekAt || 0) < 250) return;
   P.pos = payload.pos_ms; P.playing = payload.playing; updatePlayBtn(); updateSeek();
   if (Date.now() - (listen.lastSave || 0) > 5000) { listen.lastSave = Date.now(); saveNow(); }
 });
@@ -739,13 +786,16 @@ listen('track-changed', ({ payload }) => {
 listen('track-ended', () => { P.loaded = false; P.playing = false; const n = nextIndex(true); if (n >= 0 && P.repeat !== 0) playIndex(n); else { P.pos = 0; updatePlayBtn(); updateSeek(); } });
 listen('player-error', ({ payload }) => toast(payload));
 listen('audio-device', ({ payload }) => { toast(payload); if (/paused/i.test(payload)) { P.playing = false; updatePlayBtn(); } });
-listen('media-key', ({ payload }) => ({ toggle, next, prev, stop: () => { if (P.playing) toggle(); } })[payload]?.());
+listen('media-key', ({ payload }) => (V ? { toggle: () => vui('toggle'), next: () => vui('next'), prev: () => vui('prev'), stop: () => vui('stop') } : { toggle, next, prev, stop: () => { if (P.playing) toggle(); } })[payload]?.());
 
 let rt = null; const refreshWatch = () => { clearTimeout(rt); rt = setTimeout(async () => { await loadProgress(); if (mode === 'watch' && ['whome', 'wshow'].includes(view.name)) { const y = $('#view').scrollTop; render(); $('#view').scrollTop = y; } }, 300); };
 listen('video-error', ({ payload }) => toast(payload));
-listen('video-started', () => toast('Playing in the PlayBox player window'));
+listen('video-started', () => { videoActive = true; toast('Playing in the PlayBox player window'); });
 listen('video-state', ({ payload: p }) => { prog.set(p.path, { path: p.path, pos_ms: p.pos_ms, dur_ms: p.dur_ms, watched: 0, updated: Math.floor(Date.now() / 1000) }); });
-listen('video-changed', refreshWatch); listen('video-closed', refreshWatch);
+listen('video-changed', refreshWatch); listen('video-closed', () => { videoActive = false; refreshWatch(); });
+listen('video-state', ({ payload }) => { videoActive = true; videoCompactTick(payload); });
+listen('video-compact', ({ payload }) => setVideoCompact(payload));
+listen('skip-changed', ({ payload }) => setSkip(payload));
 
 let wasScanning = false, wasVScanning = false;
 function scanUi(label, p, flag) {
@@ -760,6 +810,8 @@ listen('vscan-progress', ({ payload: p }) => { const was = wasVScanning; wasVSca
 /* ---- boot ---- */
 (async function boot() {
   setFill($('#volume')); setFill($('#seek'));
+  try { setSkip(await invoke('kv_get', { key: 'skip' })); } catch { }
+  try { if (await invoke('video_compact')) { videoActive = true; setVideoCompact(true); } } catch { }
   try { hasEngine = await invoke('video_has_engine'); } catch { }
   try { const m = await invoke('kv_get', { key: 'mode' }); if (m === 'watch') { mode = 'watch'; view = { name: 'whome', arg: null }; } } catch { }
   renderNav();
